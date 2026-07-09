@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <title>ピッチャーゲーム</title>
+  <style>
+    .stadium { position: relative; width: 100%; max-width: 800px; height: 450px; background: radial-gradient(circle at 50% 10%, transparent 40%, #228B22 40%), linear-gradient(to bottom, #87CEEB 40%, #F0E68C 40%, #F0E68C 50%, #d2b48c 50%); margin: 20px auto; overflow: hidden; border: 4px solid #333; border-radius: 8px; font-family: sans-serif; }
+    .scoreboard { position: absolute; top: 15px; left: 20px; background: rgba(0,0,0,0.7); color: #fff; padding: 10px; border-radius: 5px; font-size: 14px; z-index: 20; }
+    .indicator { display: inline-block; width: 12px; height: 12px; border-radius: 50%; background: #444; margin-left: 5px; vertical-align: middle; }
+    .active-b { background: #ffcc00; } .active-s { background: #00ccff; }
+    .umpire-display { position: absolute; top: 25px; left: 50%; transform: translateX(-50%); font-size: 28px; font-weight: bold; color: #fff; text-shadow: 2px 2px 4px rgba(0,0,0,0.8); z-index: 20; text-align: center; width: 100%; }
+    .catcher { position: absolute; top: 95px; left: 385px; width: 30px; height: 75px; background: #272727; border-radius: 5px; }
+    .batter-container { position: absolute; top: 100px; left: 320px; width: 50px; height: 80px; z-index: 6; }
+    .batter-body { width: 30px; height: 80px; background: #bf212f; border-radius: 5px; }
+    .bat { position: absolute; top: 30px; left: 15px; width: 80px; height: 7px; background: #3e2723; border-radius: 3px; transform-origin: left center; transform: rotate(-30deg); }
+    .pitcher-hand { position: absolute; bottom: -20px; left: 360px; width: 80px; height: 100px; background: #1e3d59; border-radius: 40px 40px 0 0; transform-origin: bottom center; z-index: 10; }
+    .ball { position: absolute; bottom: 50px; left: 380px; width: 40px; height: 40px; background: #fff; border-radius: 50%; box-shadow: inset -4px -4px 10px rgba(0,0,0,0.3); display: none; z-index: 5; }
+    .controls { text-align: center; margin-top: 15px; }
+    .btn-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; max-width: 600px; margin: 0 auto; }
+    .play-btn { padding: 12px 10px; font-size: 15px; font-weight: bold; color: white; border: none; border-radius: 8px; cursor: pointer; transition: all 0.2s; }
+    @keyframes handWindup { 0% { transform: translateY(0); } 40% { transform: translateY(30px) scale(0.9); } 100% { transform: translateY(-50px) opacity: 0; } }
+    .pitcher-hand.throw { animation: handWindup 0.5s ease-in-out forwards; }
+    @keyframes swingMotion { 0% { transform: rotate(-30deg); } 30% { transform: rotate(110deg); } 100% { transform: rotate(90deg); } }
+    .bat.swing { animation: swingMotion 0.25s ease-out forwards; }
+    @keyframes ballPath { 
+      0% { bottom: 50px; left: 380px; width: 40px; height: 40px; } 
+      50% { left: var(--mid-l, 386px); }
+      100% { bottom: var(--b, 300px); left: var(--l, 392px); width: var(--w, 8px); height: var(--w, 8px); } 
+    }
+    .ball.run { display: block; animation: ballPath var(--t, 0.35s) var(--e, ease) forwards; }
+  </style>
+</head>
+<body>
+  <div class="stadium">
+    <div class="scoreboard">
+      <div>打者: <span id="bt">1</span></div>
+      <div>B <span class="indicator" id="b1"></span><span class="indicator" id="b2"></span><span class="indicator" id="b3"></span></div>
+      <div>S <span class="indicator" id="s1"></span><span class="indicator" id="s2"></span></div>
+    </div>
+    <div class="umpire-display" id="ut"></div>
+    <div class="catcher"></div>
+    <div class="batter-container"><div class="batter-body"></div><div class="bat" id="bat"></div></div>
+    <div class="ball" id="ball"></div>
+    <div class="pitcher-hand" id="ph"></div>
+  </div>
+  <div class="controls">
+    <div class="btn-grid" id="bg"></div>
+  </div>
+  <script>
+    const ph = document.getElementById('ph'), ball = document.getElementById('ball'), bat = document.getElementById('bat'), ut = document.getElementById('ut'), bg = document.getElementById('bg');
+    let s = 0, b = 0, bNum = 1, lastPitch = '', timerId = null;
+    
+    // シュートの軌道をさらにインコースへ（バッターに激突する座標325pxへ変更し、デッドボール判定用にする）
+    const pitches = {
+      'ストレート': { t:'0.35s', e:'linear', ml:'386px', l:'392px', b:'300px', w:'8px', zone:'strike' },
+      'シュート': { t:'0.38s', e:'cubic-bezier(0.1, 0.6, 0.2, 1)', ml:'350px', l:'325px', b:'300px', w:'8px', zone:'deadball' },
+      'スライダー': { t:'0.5s', e:'cubic-bezier(0.1, 0.6, 0.2, 1)', ml:'410px', l:'435px', b:'300px', w:'8px', zone:'ball' },
+      'カーブ': { t:'0.7s', e:'ease-out', ml:'420px', l:'405px', b:'280px', w:'8px', zone:'ball' },
+      'フォーク': { t:'0.6s', e:'cubic-bezier(0.4, 0, 1, 0.5)', ml:'386px', l:'392px', b:'340px', w:'6px', zone:'ball' },
+      'チェンジアップ': { t:'0.85s', e:'linear', ml:'386px', l:'392px', b:'300px', w:'8px', zone:'strike' }
+    };
+    
+    const colors = ['#ff3b30', '#ff9500', '#007aff', '#5856d6', '#34c759', '#8e8e93'];
+    Object.keys(pitches).forEach((name, i) => {
+      bg.innerHTML += `<button class="play-btn" style="background:${colors[i]}" onclick="throwPitch('${name}')">${name}</button>`;
+    });
+
+    function update() {
+      ['b','s'].forEach(k => {
+        for(let i=1; i<=3; i++) {
+          let el = document.getElementById(k+i);
+          if(el) el.className = 'indicator' + (i <= (k=='b'?b:s) ? ` active-${k}` : '');
+        }
+      });
+      document.getElementById('bt').innerText = bNum;
+    }
+
+    function throwPitch(name) {
+      if(timerId) clearTimeout(timerId);
+      document.querySelectorAll('.play-btn').forEach(btn => btn.disabled = true);
+      ut.innerText = ""; ph.classList.remove('throw'); bat.classList.remove('swing'); ball.classList.remove('run');
+      void ph.offsetWidth; void bat.offsetWidth; void ball.offsetWidth;
+      ph.classList.add('throw');
+      
+      const c = pitches[name];
+      const durationMs = parseFloat(c.t) * 1000;
+
+      let type = 'strike';
+      let swingChance = 0.4; 
+
+      if (s === 2) swingChance += 0.45; 
+      if (b === 3) swingChance -= 0.3; 
+      if (name === lastPitch) swingChance += 0.35; 
+
+      // デッドボール球（シュート）に対してバッターは避ける（スイングしない）
+      const isSwinging = c.zone === 'deadball' ? false : Math.random() < swingChance;
+
+      if (isSwinging) {
+        setTimeout(() => bat.classList.add('swing'), 300 + (durationMs - 200));
+        if (c.zone === 'strike') {
+          // ストライクゾーンの球を振った場合はヒットか空振りストライク
+          type = Math.random() < 0.55 ? 'hit' : 'strike';
+        } else {
+          // ボール球を振った場合は空振りストライク
+          type = 'strike';
+        }
+      } else {
+        // 見逃した場合はゾーン設定に応じて判定
+        type = c.zone; 
+      }
+
+      lastPitch = name;
+
+      ball.style.setProperty('--mid-l', c.ml);
+      ball.style.setProperty('--l', c.l); 
+      ball.style.setProperty('--b', c.b); 
+      ball.style.setProperty('--w', c.w); 
+      ball.style.setProperty('--t', c.t); 
+      ball.style.setProperty('--e', c.e);
+      setTimeout(() => ball.classList.add('run'), 300);
+
+      timerId = setTimeout(() => {
+        let res = type.toUpperCase();
+        
+        if(type == 'hit') {
+          ut.style.color = '#ffeb3b';
+          ball.style.setProperty('--b', '600px'); ball.style.setProperty('--l', '250px'); ball.style.setProperty('--w', '180px'); ball.style.setProperty('--t', '0.5s'); ball.style.setProperty('--e', 'ease-out');
+          ball.classList.remove('run'); void ball.offsetWidth; ball.classList.add('run');
+          setTimeout(() => { reset(); }, 600);
+        } else {
+          ut.style.color = (type=='ball' || type=='deadball') ? '#007aff' : '#ff3b30';
+          
+          if(type == 'deadball') { s=0; b=0; bNum++; res = "DEAD BALL"; }
+          if(type == 'strike' && ++s >= 3) { s=0; b=0; bNum++; res = "STRIKE OUT"; }
+          if(type == 'ball' && ++b >= 4) { s=0; b=0; bNum++; res = "WALK"; }
+        }
+        
+        ut.innerText = res; update();
+        setTimeout(() => document.querySelectorAll('.play-btn').forEach(btn => btn.disabled = false), 1000);
+      }, 300 + durationMs);
+    }
+
+    function reset() {
+      s=0; b=0; bNum=1; lastPitch='';
+      ut.innerText = ""; ball.classList.remove('run');
+      document.querySelectorAll('.play-btn').forEach(btn => btn.disabled = false); update();
+    }
+    update();
+  </script>
+</body>
+</html>
